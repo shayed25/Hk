@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ডকুমেন্ট রিডার | Document Reader</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1a1d21;--mut:#667085;--bd:#e2e5ea;--ac:#0b6e4f;--acx:#fff;
+padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#121416;--card:#1c1f23;--tx:#eceef1;--mut:#9aa3ad;--bd:#2d3238;--ac:#3ec28f;--acx:#07140e;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans Bengali",sans-serif;line-height:1.5}
+main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.4rem;margin:0 0 4px}h2{font-size:1.05rem;margin:0 0 10px}
+.sub,.note{color:var(--mut);font-size:.9rem;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:16px}
+button{font:inherit;cursor:pointer;border-radius:9px;border:1px solid var(--bd);background:var(--card);color:var(--tx);padding:8px 12px;white-space:nowrap}
+button.main{background:var(--ac);color:var(--acx);border-color:var(--ac);font-weight:600;padding:12px 16px;width:100%;margin-bottom:10px}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.done{border-color:var(--ac);color:var(--ac)}
+.drop{display:block;border:2px dashed var(--bd);border-radius:12px;padding:20px 12px;text-align:center;cursor:pointer;color:var(--mut)}
+.drop.over{border-color:var(--ac)}
+#pv{max-width:100%;max-height:280px;border-radius:10px;display:none;margin:12px auto 0}
+#msg{color:var(--mut);margin-top:10px;font-size:.92rem;min-height:1.3em}
+progress{width:100%;height:8px;display:none;margin-top:8px}
+.item{padding:10px 0;border-top:1px solid var(--bd)}
+.item:first-of-type{border-top:0}
+.lab{font-size:.78rem;color:var(--mut)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:2px}
+@media (max-width:560px){.pair{grid-template-columns:1fr}}
+.cell{display:flex;gap:8px;align-items:center}
+.cell input{flex:1;min-width:0;font:inherit;color:var(--tx);background:transparent;border:1px solid var(--bd);border-radius:8px;padding:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>ডকুমেন্ট রিডার · Document Reader</h1>
+  <p class="sub">আইডি কার্ড বা জন্মনিবন্ধনের ছবি দিন। প্রতিটি লাইন বাংলা ও ইংরেজিতে আলাদা কপি করুন।<br>Upload an ID card or birth certificate photo. Copy each line in Bangla and English.</p>
+
+  <div class="card">
+    <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+    <input type="file" id="file" accept="image/*" hidden>
+    <button class="main" id="camBtn">📷 ক্যামেরায় ছবি তুলুন · Take photo</button>
+    <label class="drop" id="drop" for="file">গ্যালারি থেকে বাছাই করুন বা টেনে আনুন<br>Choose from gallery or drag here</label>
+    <img id="pv" alt="Preview">
+    <button class="main" id="go" style="margin-top:12px" disabled>টেক্সট বের করুন · Extract text</button>
+    <progress id="bar" max="1" value="0"></progress>
+    <div id="msg"></div>
+    <p class="note">সবকিছু আপনার ব্রাউজারে চলে, ছবি কোথাও সেভ বা আপলোড হয় না। শুধু অনুবাদের জন্য লেখা (ছবি নয়) MyMemory সার্ভিসে যায়। · Everything runs in your browser; images are never uploaded. Only text goes to the MyMemory service for translation.</p>
+  </div>
+  <div id="out"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i);};
+var fileIn=$('file'),cam=$('cam'),drop=$('drop'),pv=$('pv'),go=$('go'),msg=$('msg'),bar=$('bar'),out=$('out');
+var canvas=null;
+
+/* ---------- helpers ---------- */
+var BN_D='০১২৩৪৫৬৭৮৯',
+    hasBn=function(s){return /[\u0980-\u09FF]/.test(s);},
+    isMostlyBn=function(s){var b=(s.match(/[\u0980-\u09FF]/g)||[]).length,l=(s.match(/[A-Za-z]/g)||[]).length;return b>l;},
+    toEnDigits=function(s){return s.replace(/[০-৯]/g,function(c){return BN_D.indexOf(c);});},
+    toBnDigits=function(s){return s.replace(/[0-9]/g,function(c){return BN_D[+c];});},
+    isNumeric=function(s){return !/[A-Za-z\u0980-\u09FF]/.test(s.replace(/[০-৯]/g,''))&&/[0-9০-৯]/.test(s);};
+function setMsg(t){msg.textContent=t||'';}
+
+/* ---------- Bangla → Roman (approximate, for names) ---------- */
+var WORDS={'মোঃ':'Md.','মো:':'Md.','মোহাম্মদ':'Mohammad','মোহাম্মাদ':'Mohammad','মুহাম্মদ':'Muhammad','মুহাম্মাদ':'Muhammad','মোহাম্মদ':'Mohammad',
+'বেগম':'Begum','খাতুন':'Khatun','আক্তার':'Akter','আক্তার':'Akter','হোসেন':'Hossain','হোসাইন':'Hossain','ইসলাম':'Islam','রহমান':'Rahman','আহমেদ':'Ahmed','আহমদ':'Ahmad',
+'চৌধুরী':'Chowdhury','মিয়া':'Miah','আলী':'Ali','আলি':'Ali','খান':'Khan','শেখ':'Sheikh','সিদ্দিকী':'Siddiqui','উদ্দিন':'Uddin','উদ্দীন':'Uddin','আব্দুল':'Abdul','আবদুল':'Abdul','রানী':'Rani','দাস':'Das','সরকার':'Sarkar'};
+var C={'ক':'k','খ':'kh','গ':'g','ঘ':'gh','ঙ':'ng','চ':'ch','ছ':'chh','জ':'j','ঝ':'jh','ঞ':'n','ট':'t','ঠ':'th','ড':'d','ঢ':'dh','ণ':'n','ত':'t','থ':'th','দ':'d','ধ':'dh','ন':'n','প':'p','ফ':'f','ব':'b','ভ':'bh','ম':'m','য':'j','র':'r','ল':'l','শ':'sh','ষ':'sh','স':'s','হ':'h','ড়':'r','ঢ়':'rh','য়':'y','ৎ':'t'};
+var V={'অ':'o','আ':'a','ই':'i','ঈ':'i','উ':'u','ঊ':'u','ঋ':'ri','এ':'e','ঐ':'oi','ও':'o','ঔ':'ou'};
+var M={'া':'a','ি':'i','ী':'i','ু':'u','ূ':'u','ৃ':'ri','ে':'e','ৈ':'oi','ো':'o','ৌ':'ou'};
+var X={'ং':'ng','ঃ':'h','ঁ':''};
+function translitWord(w){
+  if(WORDS[w])return WORDS[w];
+  w=w.replace(/ড়/g,'ড়').replace(/ঢ়/g,'ঢ়').replace(/য়/g,'য়'); // normalise
+  var r='',ch=[...w];
+  for(var i=0;i<ch.length;i++){
+    var c=ch[i],n=ch[i+1];
+    if(C[c]!==undefined){
+      r+=C[c];
+      if(n==='্'){i++;continue;}                  // conjunct: no vowel
+      if(M[n]!==undefined){r+=M[n];i++;continue;}
+      if(n===undefined||X[n]!==undefined&&ch[i+2]===undefined){ if(n===undefined)continue; }
+      if(n!==undefined)r+='a';                      // inherent vowel, not at word end
+    }else if(V[c]!==undefined){r+=V[c];}
+    else if(M[c]!==undefined){r+=M[c];}
+    else if(X[c]!==undefined){r+=X[c];}
+    else if(c==='্'){}
+    else if(/[০-৯]/.test(c)){r+=BN_D.indexOf(c);}
+    else r+=c;
+  }
+  return r.charAt(0).toUpperCase()+r.slice(1);
+}
+function translit(s){return s.split(/\s+/).map(translitWord).join(' ');}
+
+/* ---------- translation (free MyMemory API) ---------- */
+var cache={};
+async function tr(text,from,to){
+  var k=from+to+text;if(cache[k]!==undefined)return cache[k];
+  try{
+    var r=await fetch('https://api.mymemory.translated.net/get?q='+encodeURIComponent(text.slice(0,450))+'&langpair='+from+'|'+to);
+    var j=await r.json(),t=(j.responseData||{}).translatedText||'';
+    if(!t||/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(t)||j.quotaFinished)t='';
+    cache[k]=t;return t;
+  }catch(e){return '';}
+}
+
+/* ---------- image ---------- */
+function load(f){
+  if(!f||!/^image\//.test(f.type)){setMsg('ছবি দিন · Please choose an image');return;}
+  var img=new Image(),u=URL.createObjectURL(f);
+  img.onload=function(){
+    var long=Math.max(img.width,img.height),s=Math.min(2,Math.max(0.5,2200/long));
+    var c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);
+    var x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);
+    var d=x.getImageData(0,0,c.width,c.height),p=d.data;               // grayscale + contrast
+    for(var i=0;i<p.length;i+=4){var g=0.3*p[i]+0.59*p[i+1]+0.11*p[i+2];g=Math.max(0,Math.min(255,(g-128)*1.25+128));p[i]=p[i+1]=p[i+2]=g;}
+    x.putImageData(d,0,0);canvas=c;
+    pv.src=u;pv.style.display='block';go.disabled=false;setMsg('');
+  };
+  img.src=u;
+}
+fileIn.addEventListener('change',function(){load(fileIn.files[0]);});
+cam.addEventListener('change',function(){load(cam.files[0]);});
+$('camBtn').addEventListener('click',function(){cam.click();});
+['dragenter','dragover'].forEach(function(e){drop.addEventListener(e,function(ev){ev.preventDefault();drop.classList.add('over');});});
+['dragleave','drop'].forEach(function(e){drop.addEventListener(e,function(ev){ev.preventDefault();drop.classList.remove('over');});});
+drop.addEventListener('drop',function(e){load(e.dataTransfer.files[0]);});
+
+/* ---------- UI builders ---------- */
+function copyVal(inp,btn){
+  var t=inp.value;
+  function ok(){btn.classList.add('done');btn.textContent='✓';setTimeout(function(){btn.classList.remove('done');btn.textContent='কপি · Copy';},1100);}
+  function fb(){inp.select();try{document.execCommand('copy');ok();}catch(e){}}
+  try{navigator.clipboard.writeText(t).then(ok,fb);}catch(e){fb();}
+}
+function cell(label,val){
+  var w=document.createElement('div');
+  var l=document.createElement('div');l.className='lab';l.textContent=label;
+  var c=document.createElement('div');c.className='cell';
+  var i=document.createElement('input');i.type='text';i.value=val||'';
+  var b=document.createElement('button');b.textContent='কপি · Copy';
+  b.addEventListener('click',function(){copyVal(i,b);});
+  c.appendChild(i);c.appendChild(b);w.appendChild(l);w.appendChild(c);
+  return {el:w,input:i};
+}
+function row(title,bn,en){
+  var it=document.createElement('div');it.className='item';
+  if(title){var t=document.createElement('div');t.className='lab';t.style.fontWeight='600';t.textContent=title;it.appendChild(t);}
+  var p=document.createElement('div');p.className='pair';
+  var a=cell('বাংলা',bn),b=cell('English',en);
+  p.appendChild(a.el);p.appendChild(b.el);it.appendChild(p);
+  return {el:it,bn:a.input,en:b.input};
+}
+
+/* ---------- field extraction ---------- */
+function find(lines,re){
+  for(var i=0;i<lines.length;i++){
+    var m=lines[i].match(re);
+    if(m){
+      var rest=lines[i].slice(m.index+m[0].length).replace(/^[\s:：ঃ\-–.]+/,'').trim();
+      if(rest.length>=2)return rest;
+      if(lines[i+1])return lines[i+1].replace(/^[\s:：ঃ\-–.]+/,'').trim();
+    }
+  }
+  return '';
+}
+var RE={
+ bn:{name:/^\s*(শিশুর\s*)?নাম/,father:/পিতা(র)?(\s*নাম)?/,mother:/মাতা(র)?(\s*নাম)?/},
+ en:{name:/^\s*(Child['’]?s?\s*)?Name/i,father:/Father['’]?s?(\s*Name)?/i,mother:/Mother['’]?s?(\s*Name)?/i}
+};
+
+/* ---------- main ---------- */
+go.addEventListener('click',async function(){
+  if(!canvas)return;
+  go.disabled=true;out.textContent='';bar.style.display='block';bar.value=0;
+  try{
+    setMsg('ভাষা ডেটা লোড হচ্ছে (প্রথমবার একটু সময় লাগে)… · Loading language data (first time takes a while)…');
+    var worker=await Tesseract.createWorker(['ben','eng'],1,{logger:function(m){
+      if(m.status==='recognizing text'){bar.value=m.progress;setMsg('পড়া হচ্ছে… · Reading… '+Math.round(m.progress*100)+'%');}
+    }});
+    var res=await worker.recognize(canvas);await worker.terminate();
+    var lines=res.data.text.split('\n').map(function(s){return s.replace(/\s+/g,' ').trim();}).filter(function(s){return s.length>=2;});
+    var bnL=lines.filter(isMostlyBn),enL=lines.filter(function(s){return !isMostlyBn(s);});
+
+    /* name / father / mother */
+    var c1=document.createElement('div');c1.className='card';
+    c1.innerHTML='<h2>নাম ও বাবা-মা · Name &amp; parents</h2>';
+    var fields=[['name','নাম · Name'],['father','পিতার নাম · Father’s name'],['mother','মাতার নাম · Mother’s name']];
+    var frows=fields.map(function(f){
+      var r=row(f[1],find(bnL,RE.bn[f[0]]),find(enL,RE.en[f[0]]));c1.appendChild(r.el);return r;
+    });
+    out.appendChild(c1);
+
+    /* all lines */
+    var c2=document.createElement('div');c2.className='card';
+    c2.innerHTML='<h2>সব লাইন · All lines</h2>';
+    var lrows=lines.map(function(s){
+      var bn=isMostlyBn(s),r;
+      if(isNumeric(s))r=row('',toBnDigits(s),toEnDigits(s));
+      else r=row('',bn?s:'',bn?'':s);
+      c2.appendChild(r.el);return {r:r,s:s,bn:bn,num:isNumeric(s)};
+    });
+    out.appendChild(c2);
+
+    setMsg('অনুবাদ হচ্ছে… · Translating…');bar.value=0;
+    /* fill missing sides */
+    for(var i=0;i<frows.length;i++){
+      var fr=frows[i];
+      if(!fr.en.value&&fr.bn.value)fr.en.value=translit(fr.bn.value);
+      else if(!fr.bn.value&&fr.en.value)fr.bn.value=await tr(fr.en.value,'en','bn');
+    }
+    var todo=lrows.filter(function(x){return !x.num;});
+    for(var j=0;j<todo.length;j++){
+      var x=todo[j];bar.value=(j+1)/todo.length;
+      if(x.bn)x.r.en.value=await tr(x.s,'bn','en');
+      else x.r.bn.value=await tr(x.s,'en','bn');
+    }
+    setMsg('হয়ে গেছে। ভুল থাকলে বক্সে ঠিক করে কপি করুন। · Done. Fix any mistakes in the boxes, then copy.');
+  }catch(e){setMsg('সমস্যা হয়েছে, আবার চেষ্টা করুন · Something went wrong, please try again. ('+(e&&e.message||e)+')');}
+  bar.style.display='none';go.disabled=false;
+});
+})();
+</script>
+</body>
+</html>
